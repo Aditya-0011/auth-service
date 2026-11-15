@@ -15,6 +15,24 @@ import (
 )
 
 func (s *Server) CompleteFirstLogin(ctx context.Context, req *auth.CompleteFirstLoginRequest) (*auth.RecoveryCodesResponse, error) {
+	var stored []byte
+	err := s.pool.QueryRow(ctx,
+		`select password from account.creds where id = $1 and status = 1 and must_change_password`, req.GetUserId(),
+	).Scan(&stored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNoPendingPassword
+	}
+	if err != nil {
+		return nil, internal(ctx, "reading temporary password", err)
+	}
+	same, _, err := password.Verify(ctx, req.GetNewPassword(), stored)
+	if err != nil {
+		return nil, internal(ctx, "verifying password", err)
+	}
+	if same {
+		return nil, ErrSamePassword
+	}
+
 	hashed, err := password.Hash(ctx, req.GetNewPassword())
 	if err != nil {
 		return nil, internal(ctx, "hashing password", err)
@@ -34,6 +52,8 @@ func (s *Server) CompleteFirstLogin(ctx context.Context, req *auth.CompleteFirst
 		return &auth.RecoveryCodesResponse{Codes: codes}, nil
 	case outNotFound:
 		return nil, ErrNoPendingPassword
+	case outNotAllowed:
+		return nil, ErrTempExpired
 	default:
 		return nil, ErrInternal
 	}

@@ -1,0 +1,64 @@
+name: Test Auth Service
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auth-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: infra
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d infra"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      GOPRIVATE: github.com/Aditya-0011/*
+      CGO_ENABLED: "0"
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+
+      - name: Download modules
+        env:
+          PAT_TOKEN: ${{ secrets.PAT_TOKEN }}
+        run: |
+          git config --global url."https://${PAT_TOKEN}:x-oauth-basic@github.com/Aditya-0011".insteadOf "https://github.com/Aditya-0011"
+          go mod download
+          git config --global --remove-section url."https://${PAT_TOKEN}:x-oauth-basic@github.com/Aditya-0011"
+
+      - name: Vet
+        run: go vet ./... && go vet -tags integration ./...
+
+      - name: Test
+        env:
+          AUTH_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/infra?sslmode=disable
+        run: go test -tags integration -count=1 ./...

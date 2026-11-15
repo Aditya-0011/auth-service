@@ -60,10 +60,10 @@ func (s *Server) GetKey(ctx context.Context, req *auth.UserRequest) (*auth.GetKe
 
 	var (
 		hint      *string
-		updatedAt time.Time
+		updatedAt *time.Time
 		origins   []string
 	)
-	err := s.pool.QueryRow(ctx, `select key_hint, updatedAt, key_origins from account.creds where id = $1`, req.GetUserId()).
+	err := s.pool.QueryRow(ctx, `select key_hint, key_updated_at, key_origins from account.creds where id = $1`, req.GetUserId()).
 		Scan(&hint, &updatedAt, &origins)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrUserNotFound
@@ -75,7 +75,9 @@ func (s *Server) GetKey(ctx context.Context, req *auth.UserRequest) (*auth.GetKe
 	res := &auth.GetKeyResponse{Origins: origins}
 	if hint != nil {
 		res.KeyHint = *hint
-		res.UpdatedAt = timestamppb.New(updatedAt)
+		if updatedAt != nil {
+			res.UpdatedAt = timestamppb.New(*updatedAt)
+		}
 	}
 	return res, nil
 }
@@ -109,6 +111,8 @@ func (s *Server) RotateKey(ctx context.Context, req *auth.UserRequest) (*auth.Ro
 			res.UpdatedAt = timestamppb.New(*updatedAt)
 		}
 		return res, nil
+	case outNotFound:
+		return nil, ErrUserNotFound
 	case outNotAllowed:
 		return nil, ErrKeyAccess
 	default:
@@ -156,6 +160,8 @@ func (s *Server) SetKeyOrigins(ctx context.Context, req *auth.SetKeyOriginsReque
 	switch outcode {
 	case outSuccess:
 		return &auth.KeyOriginsResponse{Origins: origins}, nil
+	case outNotFound:
+		return nil, ErrUserNotFound
 	case outNotAllowed:
 		return nil, ErrKeyAccess
 	default:

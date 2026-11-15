@@ -22,5 +22,6 @@ var (
 	ErrUnknownProject    = status.Error(codes.InvalidArgument, "One or more projects do not exist")
 	ErrEmailTaken        = status.Error(codes.AlreadyExists, "A user with this email already exists")
 	ErrSlugTaken         = status.Error(codes.AlreadyExists, "A project with this slug already exists")
+	ErrBuiltinProject    = status.Error(codes.InvalidArgument, "Built-in projects cannot be renamed or deleted")
 	ErrNoPendingPassword = status.Error(codes.FailedPrecondition, "Password is already set")
 )

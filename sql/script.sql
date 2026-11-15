@@ -24,10 +24,12 @@ create table if not exists account.creds (
     key_hash text unique,
     key_hint text,
     key_origins text[] not null default '{}',
+    key_updated_at timestamptz,
     last_login_at timestamptz,
     createdAt timestamptz not null default now(),
     updatedAt timestamptz not null default now()
 );
+create unique index if not exists ux_creds_email_lower on account.creds (lower(email));
 
 create table if not exists account.recovery_code (
     id int generated always as identity primary key,
@@ -67,8 +69,8 @@ create or replace function account.projects_exist(in p_project_ids int[])
 returns boolean
 as $$
     select coalesce(array_length(p_project_ids, 1), 0) =
-           (select count(*) from account.project p where p.id = any(p_project_ids));
-$$ language sql stable security definer set search_path = '';
+           (select count(*) from (select 1 from account.project p where p.id = any(p_project_ids) for share of p) as locked);
+$$ language sql volatile security definer set search_path = '';
 
 create or replace function account.create_user(
     in p_email varchar,
@@ -83,6 +85,15 @@ as $$
 declare
     v_ids int[] := array(select distinct unnest(coalesce(p_project_ids, '{}'::int[])));
 begin
+    if p_role = 1 then
+        perform pg_advisory_xact_lock(hashtext('account.single_admin'));
+        if exists (select 1 from account.creds c where c.role = 1) then
+            id := 0;
+            outcode := 0;
+            return;
+        end if;
+    end if;
+
     if not account.projects_exist(v_ids) then
         id := 0;
         outcode := 1;
@@ -90,7 +101,7 @@ begin
     end if;
 
     insert into account.creds(email, password, role, must_change_password, temp_password_expires_at)
-    values (p_email, p_password, p_role, p_must_change, p_temp_expires)
+    values (lower(btrim(p_email)), p_password, p_role, p_must_change, p_temp_expires)
     returning creds.id into create_user.id;
 
     insert into account.project_access(userId, projectId)
@@ -120,10 +131,14 @@ exception
 end;
 $$ language plpgsql security definer set search_path = '';
 
-create or replace function account.rehash_password(in p_id int, in p_password bytea, out outcode smallint)
+create or replace function account.rehash_password(
+    in p_id int,
+    in p_old bytea,
+    in p_password bytea,
+    out outcode smallint)
 as $$
 begin
-    update account.creds set password = p_password where id = p_id;
+    update account.creds set password = p_password where id = p_id and password = p_old and status = 1;
     outcode := case when found then -1 else 1 end;
 exception
     when others then
@@ -182,9 +197,17 @@ begin
             must_change_password = false,
             temp_password_expires_at = null,
             updatedAt = now()
-        where id = p_id and status = 1 and must_change_password;
+        where id = p_id and status = 1 and must_change_password
+          and (temp_password_expires_at is null or temp_password_expires_at > now());
     if not found then
-        outcode := 1;
+        if exists (
+            select 1 from account.creds c
+            where c.id = p_id and c.status = 1 and c.must_change_password
+        ) then
+            outcode := 3;
+        else
+            outcode := 1;
+        end if;
         return;
     end if;
 
@@ -224,17 +247,21 @@ create or replace function account.rotate_key(
     out outcode smallint)
 as $$
 begin
+    select c.key_hash into previous_key_hash from account.creds c where c.id = p_id for update;
+    if not found then
+        outcode := 1;
+        return;
+    end if;
     if not account.can_use_api_key(p_id) then
+        previous_key_hash := null;
         outcode := 3;
         return;
     end if;
 
-    select c.key_hash into previous_key_hash from account.creds c where c.id = p_id for update;
-
     update account.creds
-        set key_hash = p_key_hash, key_hint = p_key_hint, updatedAt = now()
+        set key_hash = p_key_hash, key_hint = p_key_hint, key_updated_at = now(), updatedAt = now()
         where id = p_id
-        returning updatedAt into updated_at;
+        returning key_updated_at into updated_at;
 
     outcode := -1;
 exception
@@ -256,7 +283,7 @@ begin
         return;
     end if;
 
-    update account.creds set key_hash = null, key_hint = null, updatedAt = now() where id = p_id;
+    update account.creds set key_hash = null, key_hint = null, key_updated_at = null, updatedAt = now() where id = p_id;
 
     outcode := -1;
 exception
@@ -272,12 +299,17 @@ create or replace function account.set_key_origins(
     out outcode smallint)
 as $$
 begin
+    perform 1 from account.creds where id = p_id for update;
+    if not found then
+        outcode := 1;
+        return;
+    end if;
     if not account.can_use_api_key(p_id) then
         outcode := 3;
         return;
     end if;
 
-    update account.creds set key_origins = coalesce(p_origins, '{}') where id = p_id;
+    update account.creds set key_origins = coalesce(p_origins, '{}'), updatedAt = now() where id = p_id;
 
     outcode := -1;
 exception
@@ -337,7 +369,7 @@ create or replace function account.reset_password(
     out outcode smallint)
 as $$
 begin
-    select c.id into reset_password.id from account.creds c where lower(c.email) = lower(p_email) and c.status = 1 for update;
+    select c.id into reset_password.id from account.creds c where lower(c.email) = lower(btrim(p_email)) and c.status = 1 for update;
     if not found then
         id := 0;
         outcode := 1;
@@ -371,6 +403,11 @@ as $$
 declare
     v_role smallint;
 begin
+    if p_status is null or p_status not in (1, 2) then
+        outcode := 3;
+        return;
+    end if;
+
     select c.role into v_role from account.creds c where c.id = p_id for update;
     if not found then
         outcode := 1;
@@ -459,8 +496,25 @@ create or replace function account.edit_project(
     in p_status smallint,
     out outcode smallint)
 as $$
+declare
+    v_slug varchar;
 begin
+    if p_status is null or p_status not in (1, 2, 3) then
+        outcode := 3;
+        return;
+    end if;
+
     if p_id > 0 then
+        select p.slug into v_slug from account.project p where p.id = p_id for update;
+        if not found then
+            outcode := 1;
+            return;
+        end if;
+        if v_slug in ('manager', 'wallet') and p_slug is distinct from v_slug then
+            outcode := 3;
+            return;
+        end if;
+
         update account.project
             set slug = p_slug, name = p_name, description = p_description, url = p_url,
                 icon = p_icon, status = p_status, updatedAt = now()
@@ -485,10 +539,16 @@ $$ language plpgsql security definer set search_path = '';
 
 create or replace function account.delete_project(in p_id int, out outcode smallint)
 as $$
+declare
+    v_slug varchar;
 begin
-    perform 1 from account.project where id = p_id for update;
+    select p.slug into v_slug from account.project p where p.id = p_id for update;
     if not found then
         outcode := 1;
+        return;
+    end if;
+    if v_slug in ('manager', 'wallet') then
+        outcode := 3;
         return;
     end if;
 
@@ -506,7 +566,7 @@ revoke execute on function
     account.projects_exist(int[]),
     account.create_user(varchar, bytea, smallint, boolean, timestamptz, int[]),
     account.record_login(int),
-    account.rehash_password(int, bytea),
+    account.rehash_password(int, bytea, bytea),
     account.set_password(int, bytea),
     account.set_temp_password(int, bytea, timestamptz),
     account.complete_first_login(int, bytea, text[]),
@@ -541,7 +601,7 @@ grant select (userId, createdAt) on account.recovery_code to auth_service;
 grant execute on function
     account.create_user(varchar, bytea, smallint, boolean, timestamptz, int[]),
     account.record_login(int),
-    account.rehash_password(int, bytea),
+    account.rehash_password(int, bytea, bytea),
     account.set_password(int, bytea),
     account.set_temp_password(int, bytea, timestamptz),
     account.complete_first_login(int, bytea, text[]),

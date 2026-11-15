@@ -94,7 +94,7 @@ func (s *Server) Login(ctx context.Context, req *auth.LoginRequest) (*auth.Ident
 
 	if needsRehash && !*mustChange {
 		if hashed, err := password.Hash(ctx, req.GetPassword()); err == nil {
-			if _, err := s.callOutcode(ctx, "upgrading password hash", `select outcode from account.rehash_password($1, $2)`, *id, hashed); err != nil {
+			if _, err := s.callOutcode(ctx, "upgrading password hash", `select outcode from account.rehash_password($1, $2, $3)`, *id, stored, hashed); err != nil {
 				slog.LogAttrs(ctx, slog.LevelWarn, "upgrading password hash failed")
 			}
 		}

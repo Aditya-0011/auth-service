@@ -82,6 +82,8 @@ func (s *Server) SaveProject(ctx context.Context, req *auth.SaveProjectRequest) 
 		return nil, ErrSlugTaken
 	case outNotFound:
 		return nil, ErrProjectNotFound
+	case outNotAllowed:
+		return nil, ErrBuiltinProject
 	default:
 		return nil, ErrInternal
 	}
@@ -101,6 +103,8 @@ func (s *Server) DeleteProject(ctx context.Context, req *auth.DeleteProjectReque
 		return &auth.SimpleResponse{Message: "Project deleted"}, nil
 	case outNotFound:
 		return nil, ErrProjectNotFound
+	case outNotAllowed:
+		return nil, ErrBuiltinProject
 	default:
 		return nil, ErrInternal
 	}
