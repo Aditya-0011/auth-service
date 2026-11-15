@@ -116,8 +116,6 @@ There is no email or SMS reset:
 AUTH_TEST_POSTGRES_URL="postgres://postgres:<password>@127.0.0.1:5432/infra?sslmode=disable" go test -tags integration ./...
 ```
 
-`.github/workflows/ci.yml` runs vet and all tests, including the integration tests against a PostgreSQL service container, on every push and pull request to `main`.
-
 ## Deployment
 
 The service is containerized and leverages a manually triggered GitHub Actions workflow (`.github/workflows/main.yml`, `workflow_dispatch`) for builds and deployment to a remote VM using Podman. The SSH deploy step verifies the VM host key against the `VM_SSH_FINGERPRINT` secret (the SHA256 fingerprint of the VM host key the deploy action receives; see `DEPLOYMENT.md` step 0), together with `VM_IP`, `VM_USER`, `VM_KEY` and `PAT_TOKEN`.
