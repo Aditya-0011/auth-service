@@ -68,7 +68,7 @@ func Verify(ctx context.Context, pass string, stored []byte) (match, needsRehash
 		lanes      uint8
 	)
 
-	if len(stored) == legacyLen && !strings.HasPrefix(string(stored), "$") {
+	if len(stored) == legacyLen && !strings.HasPrefix(string(stored), "$argon2id$") {
 		salt, want = stored[:saltLen], stored[saltLen:]
 		mem, iter, lanes = legacyMemoryKiB, legacyIterations, 1
 		needsRehash = true

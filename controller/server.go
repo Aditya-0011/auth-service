@@ -12,10 +12,11 @@ import (
 )
 
 const (
-	outSuccess    = -1
-	outExists     = 0
-	outNotFound   = 1
-	outNotAllowed = 3
+	outSuccess     = -1
+	outExists      = 0
+	outNotFound    = 1
+	outNotAllowed  = 3
+	outInvalidPerm = 4
 )
 
 type Server struct {

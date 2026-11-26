@@ -38,6 +38,19 @@ func TestLegacyHashNeedsRehash(t *testing.T) {
 	}
 }
 
+func TestLegacyHashWithDollarSalt(t *testing.T) {
+	salt := make([]byte, saltLen)
+	_, _ = rand.Read(salt)
+	salt[0] = '$'
+	sum := argon2.IDKey([]byte("legacy-pass"), salt, legacyIterations, legacyMemoryKiB, 1, 32)
+	stored := append(salt, sum...)
+
+	match, rehash, err := Verify(context.Background(), "legacy-pass", stored)
+	if err != nil || !match || !rehash {
+		t.Fatalf("Verify(legacy, $ salt) = %v, %v, %v; want true, true, nil", match, rehash, err)
+	}
+}
+
 func TestMalformedHash(t *testing.T) {
 	if _, _, err := Verify(context.Background(), "x", []byte("$argon2id$garbage")); err == nil {
 		t.Fatal("expected error for malformed hash")

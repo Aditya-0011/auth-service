@@ -35,7 +35,50 @@ func (s *Server) queryProjects(ctx context.Context, query string, args ...any) (
 	if err := rows.Err(); err != nil {
 		return nil, internal(ctx, "iterating projects", err)
 	}
+	if err := s.attachPermissions(ctx, res.Projects); err != nil {
+		return nil, err
+	}
 	return res, nil
+}
+
+func (s *Server) attachPermissions(ctx context.Context, projects []*auth.Project) error {
+	if len(projects) == 0 {
+		return nil
+	}
+	byID := make(map[int32]*auth.Project, len(projects))
+	ids := make([]int32, 0, len(projects))
+	for _, p := range projects {
+		p.Permissions = []*auth.Permission{}
+		byID[p.Id] = p
+		ids = append(ids, p.Id)
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		select pm.id, pm.projectId, pm.slug, pm.name, pm.description
+		from account.permission pm
+		where pm.projectId = any($1)
+		order by pm.projectId, pm.name`, ids)
+	if err != nil {
+		return internal(ctx, "querying permissions", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			pm        auth.Permission
+			projectID int32
+		)
+		if err := rows.Scan(&pm.Id, &projectID, &pm.Slug, &pm.Name, &pm.Description); err != nil {
+			return internal(ctx, "scanning permission", err)
+		}
+		if p, ok := byID[projectID]; ok {
+			p.Permissions = append(p.Permissions, &pm)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return internal(ctx, "iterating permissions", err)
+	}
+	return nil
 }
 
 func (s *Server) ListMyProjects(ctx context.Context, req *auth.UserRequest) (*auth.ProjectsResponse, error) {

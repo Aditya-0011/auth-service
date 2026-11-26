@@ -2,7 +2,7 @@
 
 A secure, strictly-typed gRPC authentication service tailored for platform identity management.
 
-[![Go Version](https://img.shields.io/badge/Go-%3E%3D1.26.4-00ADD8?style=flat-square&logo=go)](https://go.dev)
+[![Go Version](https://img.shields.io/badge/Go-%3E%3D1.27.4-00ADD8?style=flat-square&logo=go)](https://go.dev)
 [![gRPC](https://img.shields.io/badge/gRPC-API-244c5a?style=flat-square&logo=grpc)](https://grpc.io)
 [![PostgreSQL](https://img.shields.io/badge/Database-PostgreSQL-336791?style=flat-square&logo=postgresql)](https://www.postgresql.org/)
 
@@ -44,7 +44,7 @@ This section outlines the capabilities of the auth service.
 
 The auth service leverages PostgreSQL with a strict focus on the principle of least privilege:
 
-- Operates under the isolated `account` schema of the shared `infra` database, managing the `creds`, `recovery_code`, `project`, and `project_access` tables
+- Operates under the isolated `account` schema of the shared `infra` database, managing the `creds`, `recovery_code`, `project`, `project_access`, `permission`, and `user_permission` tables
 - Generates secure, prefixed API keys in the service (`internal/secret`, using `crypto/rand`); the database stores only their SHA-256 hash and a short hint
 - The `auth_service` database role does **not** have direct `INSERT`, `UPDATE`, or `DELETE` permissions on tables
 - All database mutations execute through securely defined stored functions
@@ -55,7 +55,7 @@ This section explains how to run the auth service locally.
 
 ### Prerequisites
 
-- Go 1.26.4 or higher
+- Go 1.27.4 or higher
 - PostgreSQL 18+ database instance
 - Protocol buffer compilation tools if modifying definitions
 
@@ -91,9 +91,10 @@ air
 ## Users, roles and projects
 
 - **Roles.** One administrator (role 1) and any number of tenants (role 2). The administrator can open every project and manage users and projects from the Console. Tenants can open only the projects granted to them that are active.
-- **Projects.** `account.project` holds every app shown in the Console (slug, name, URL, icon, status). Status is active, maintenance (visible, but only the administrator can use it) or hidden. The gateway guards the `manager` and `wallet` APIs by project slug, so these two built-in projects cannot be deleted and their slug cannot be changed (name, URL, icon and status can).
-- **Creating users.** The administrator adds a user by email and picks their projects. Emails are stored in lower case and are unique regardless of case. The service returns a temporary password, shown once and valid for 7 days. At first login the user must choose a new password that differs from the temporary one, and receives 10 backup codes. Once the temporary password has expired, first login cannot be completed; the administrator issues a new one.
-- **Administrator actions.** Reset a user's password (issues a new temporary password and signs them out everywhere), disable or enable them, change their projects, or delete them. Data the user created in other services is not deleted. The administrator account itself cannot be disabled, deleted or re-scoped.
+- **Projects.** `account.project` holds every app shown in the Console (slug, name, URL, icon, status). Status is active, maintenance (visible, but only the administrator can use it) or hidden. The gateway guards the `manager`, `wallet` and `tools` APIs by project slug, so these three built-in projects cannot be deleted and their slug cannot be changed (name, URL, icon and status can).
+- **Permissions.** A project can define permissions (`account.permission`), granted per user (`account.user_permission`). The built-in `tools` project has `folio` and `stencil`. The identity lists them as `<project>.<permission>` (for example `tools.folio`) for active projects the user can open; the administrator has every permission of every active project. Grants must belong to one of the user's granted projects, so revoking a project drops its grants, and deleting a project or user deletes the grants too.
+- **Creating users.** The administrator adds a user by email and picks their projects and permissions. Emails are stored in lower case and are unique regardless of case. The service returns a temporary password, shown once and valid for 7 days. At first login the user must choose a new password that differs from the temporary one, and receives 10 backup codes. Once the temporary password has expired, first login cannot be completed; the administrator issues a new one.
+- **Administrator actions.** Reset a user's password (issues a new temporary password and signs them out everywhere), disable or enable them, change their projects and permissions, or delete them. Data the user created in other services is not deleted. The administrator account itself cannot be disabled, deleted or re-scoped.
 - **API key.** One per user, available to the administrator and to users with active Manager access (Console > API Key). A portfolio uses it to read that user's Manager content and post contact messages. Stored as a SHA-256 hash and shown once when created or rotated; it can be revoked. Its "updated at" time (`key_updated_at`) changes only when the key is rotated. `key_origins` lists up to 10 portfolio origins allowed to use the key from a browser. Losing Manager access (revoked, disabled, or Manager in maintenance) disables the key at once.
 
 ## Account recovery
@@ -102,11 +103,11 @@ There is no email or SMS reset:
 
 - **Backup codes.** Ten one-time codes are issued at first login and can be regenerated or destroyed from the Console's Security page (both need the current password). "Forgot password?" on the login page takes an email, one code and a new password. A reset signs the account out everywhere.
 - **Tenants without codes.** The administrator resets their password from Console > Users.
-- **Administrator without codes (last resort, needs server access).** As the schema owner, delete the administrator and its child rows in one transaction (`begin; delete from account.recovery_code where userId = <id>; delete from account.project_access where userId = <id>; delete from account.creds where id = <id>; commit;`), set `AUTH_ALLOW_BOOTSTRAP=true`, restart, log in (this recreates the administrator with that email and password), then unset the variable and restart again. Tenants keep working meanwhile. Only an email with no account can claim the empty administrator role, and only while the variable is set.
+- **Administrator without codes (last resort, needs server access).** As the schema owner, delete the administrator and its child rows in one transaction (`begin; delete from account.recovery_code where userId = <id>; delete from account.user_permission where userId = <id>; delete from account.project_access where userId = <id>; delete from account.creds where id = <id>; commit;`), set `AUTH_ALLOW_BOOTSTRAP=true`, restart, log in (this recreates the administrator with that email and password), then unset the variable and restart again. Tenants keep working meanwhile. Only an email with no account can claim the empty administrator role, and only while the variable is set.
 
 ## Database schema
 
-`sql/script.sql` is the idempotent schema, with tables, functions and role grants.
+`sql/script.sql` is the idempotent schema, with tables, functions and role grants. Existing databases are upgraded to per-tool permissions with `prod-oneoff-tools.sql` at the workspace root, which drops the old `create_user` and `set_user_projects` signatures before loading this script.
 
 ## Testing
 

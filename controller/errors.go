@@ -20,6 +20,7 @@ var (
 	ErrSamePassword      = status.Error(codes.InvalidArgument, "New password must differ from the current one")
 	ErrAdminTarget       = status.Error(codes.InvalidArgument, "This action is not allowed on the administrator account")
 	ErrUnknownProject    = status.Error(codes.InvalidArgument, "One or more projects do not exist")
+	ErrInvalidPermission = status.Error(codes.InvalidArgument, "Every permission must exist and belong to one of the granted projects")
 	ErrEmailTaken        = status.Error(codes.AlreadyExists, "A user with this email already exists")
 	ErrSlugTaken         = status.Error(codes.AlreadyExists, "A project with this slug already exists")
 	ErrBuiltinProject    = status.Error(codes.InvalidArgument, "Built-in projects cannot be renamed or deleted")

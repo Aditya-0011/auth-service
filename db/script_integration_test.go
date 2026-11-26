@@ -4,10 +4,15 @@ package db
 
 import (
 	"context"
+	"errors"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
+	"auth/controller"
+
+	"github.com/Aditya-0011/common/contracts/go/auth"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -292,4 +297,267 @@ func TestInvalidStatusIsRejected(t *testing.T) {
 	if code := outcode(t, pool, `select outcode from account.set_user_status($1, 3::smallint)`, id); code != 3 {
 		t.Fatalf("set_user_status: got %d, want 3", code)
 	}
+}
+
+func permissionID(t *testing.T, pool *pgxpool.Pool, project, slug string) int32 {
+	t.Helper()
+	var id int32
+	if err := pool.QueryRow(context.Background(), `
+		select pm.id from account.permission pm join account.project p on p.id = pm.projectId
+		where p.slug = $1 and pm.slug = $2`, project, slug).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func grants(t *testing.T, pool *pgxpool.Pool, userID int32) []int32 {
+	t.Helper()
+	var ids []int32
+	if err := pool.QueryRow(context.Background(),
+		`select array(select permissionId from account.user_permission where userId = $1 order by permissionId)`, userID,
+	).Scan(&ids); err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
+func createUserWithPermissions(t *testing.T, pool *pgxpool.Pool, email string, projects, perms []int32) (int32, int16) {
+	t.Helper()
+	var id int32
+	var code int16
+	if err := pool.QueryRow(context.Background(),
+		`select id, outcode from account.create_user($1, '\x01', 2::smallint, false, null, $2, $3)`, email, projects, perms,
+	).Scan(&id, &code); err != nil {
+		t.Fatal(err)
+	}
+	return id, code
+}
+
+func TestToolsProjectIsSeededAndProtected(t *testing.T) {
+	pool := setup(t)
+	if _, err := pool.Exec(context.Background(), string(mustRead(t, "../sql/script.sql"))); err != nil {
+		t.Fatalf("re-running script: %v", err)
+	}
+	var count int
+	if err := pool.QueryRow(context.Background(), `
+		select count(*) from account.permission pm join account.project p on p.id = pm.projectId
+		where p.slug = 'tools' and pm.slug in ('folio', 'stencil')`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("tools permissions: got %d, want 2", count)
+	}
+
+	tools := projectID(t, pool, "tools")
+	if code := outcode(t, pool, `select outcode from account.delete_project($1)`, tools); code != 3 {
+		t.Fatalf("delete tools: got %d, want 3", code)
+	}
+	if code := outcode(t, pool,
+		`select outcode from account.edit_project($1, 'utilities', 'Tools', '', 'https://x.test', 'code', 1::smallint)`, tools); code != 3 {
+		t.Fatalf("rename tools: got %d, want 3", code)
+	}
+}
+
+func TestPermissionsMustBelongToGrantedProjects(t *testing.T) {
+	pool := setup(t)
+	tools := projectID(t, pool, "tools")
+	manager := projectID(t, pool, "manager")
+	folio := permissionID(t, pool, "tools", "folio")
+	stencil := permissionID(t, pool, "tools", "stencil")
+
+	if _, code := createUserWithPermissions(t, pool, "a@example.com", []int32{manager}, []int32{folio}); code != 4 {
+		t.Fatalf("create_user with permission outside projects: got %d, want 4", code)
+	}
+	if _, code := createUserWithPermissions(t, pool, "b@example.com", []int32{tools}, []int32{999999}); code != 4 {
+		t.Fatalf("create_user with unknown permission: got %d, want 4", code)
+	}
+	var users int
+	if err := pool.QueryRow(context.Background(), `select count(*) from account.creds`).Scan(&users); err != nil {
+		t.Fatal(err)
+	}
+	if users != 0 {
+		t.Fatalf("rejected create_user left %d users", users)
+	}
+
+	id, code := createUserWithPermissions(t, pool, "c@example.com", []int32{tools}, []int32{folio, folio})
+	if code != -1 {
+		t.Fatalf("create_user: got %d, want -1", code)
+	}
+	if got := grants(t, pool, id); !slices.Equal(got, []int32{folio}) {
+		t.Fatalf("grants = %v, want [%d]", got, folio)
+	}
+
+	if code := outcode(t, pool, `select outcode from account.set_user_projects($1, $2, $3)`, id, []int32{manager}, []int32{stencil}); code != 4 {
+		t.Fatalf("set_user_projects with permission outside projects: got %d, want 4", code)
+	}
+	var access []int32
+	if err := pool.QueryRow(context.Background(),
+		`select array(select projectId from account.project_access where userId = $1)`, id).Scan(&access); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(access, []int32{tools}) || !slices.Equal(grants(t, pool, id), []int32{folio}) {
+		t.Fatalf("rejected set_user_projects changed access %v / grants %v", access, grants(t, pool, id))
+	}
+
+	if code := outcode(t, pool, `select outcode from account.set_user_projects($1, $2, $3)`, id, []int32{tools, manager}, []int32{stencil}); code != -1 {
+		t.Fatalf("set_user_projects: got %d, want -1", code)
+	}
+	if got := grants(t, pool, id); !slices.Equal(got, []int32{stencil}) {
+		t.Fatalf("grants = %v, want [%d]", got, stencil)
+	}
+
+	if code := outcode(t, pool, `select outcode from account.set_user_projects($1, $2)`, id, []int32{manager}); code != -1 {
+		t.Fatalf("set_user_projects without permissions: got %d, want -1", code)
+	}
+	if got := grants(t, pool, id); len(got) != 0 {
+		t.Fatalf("revoking tools kept grants %v", got)
+	}
+}
+
+func TestDeletesCascadeToGrants(t *testing.T) {
+	pool := setup(t)
+	ctx := context.Background()
+	if code := outcode(t, pool, `select outcode from account.edit_project(-1, 'extra', 'Extra', '', 'https://x.test', 'box', 1::smallint)`); code != -1 {
+		t.Fatalf("edit_project: %d", code)
+	}
+	extra := projectID(t, pool, "extra")
+	var extraPerm int32
+	if err := pool.QueryRow(ctx,
+		`insert into account.permission(projectId, slug, name) values ($1, 'thing', 'Thing') returning id`, extra).Scan(&extraPerm); err != nil {
+		t.Fatal(err)
+	}
+	tools := projectID(t, pool, "tools")
+	folio := permissionID(t, pool, "tools", "folio")
+
+	keep, code := createUserWithPermissions(t, pool, "keep@example.com", []int32{extra, tools}, []int32{extraPerm, folio})
+	if code != -1 {
+		t.Fatalf("create_user: %d", code)
+	}
+	gone, code := createUserWithPermissions(t, pool, "gone@example.com", []int32{tools}, []int32{folio})
+	if code != -1 {
+		t.Fatalf("create_user: %d", code)
+	}
+
+	if code := outcode(t, pool, `select outcode from account.delete_project($1)`, extra); code != -1 {
+		t.Fatalf("delete_project: %d", code)
+	}
+	var perms int
+	if err := pool.QueryRow(ctx, `select count(*) from account.permission where projectId = $1`, extra).Scan(&perms); err != nil {
+		t.Fatal(err)
+	}
+	if perms != 0 {
+		t.Fatalf("delete_project kept %d permissions", perms)
+	}
+	if got := grants(t, pool, keep); !slices.Equal(got, []int32{folio}) {
+		t.Fatalf("grants after project delete = %v, want [%d]", got, folio)
+	}
+
+	if code := outcode(t, pool, `select outcode from account.delete_user($1)`, gone); code != -1 {
+		t.Fatalf("delete_user: %d", code)
+	}
+	if got := grants(t, pool, gone); len(got) != 0 {
+		t.Fatalf("delete_user kept grants %v", got)
+	}
+}
+
+func TestIdentityAndListsCarryPermissions(t *testing.T) {
+	pool := setup(t)
+	ctx := context.Background()
+	srv := controller.NewServer(pool, false)
+	tools := projectID(t, pool, "tools")
+	manager := projectID(t, pool, "manager")
+	folio := permissionID(t, pool, "tools", "folio")
+
+	admin := createUser(t, pool, "admin@example.com", 1, nil)
+	tenant, code := createUserWithPermissions(t, pool, "tenant@example.com", []int32{tools, manager}, []int32{folio})
+	if code != -1 {
+		t.Fatalf("create_user: %d", code)
+	}
+	plain := createUser(t, pool, "plain@example.com", 2, []int32{tools})
+
+	identity := func(id int32) []string {
+		t.Helper()
+		res, err := srv.GetIdentity(ctx, &auth.UserRequest{UserId: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.GetPermissions()
+	}
+	if got := identity(admin); !slices.Equal(got, []string{"tools.folio", "tools.stencil"}) {
+		t.Fatalf("admin permissions = %v", got)
+	}
+	if got := identity(tenant); !slices.Equal(got, []string{"tools.folio"}) {
+		t.Fatalf("tenant permissions = %v", got)
+	}
+	if got := identity(plain); len(got) != 0 {
+		t.Fatalf("plain permissions = %v", got)
+	}
+
+	if _, err := pool.Exec(ctx, `update account.project set status = 2 where id = $1`, tools); err != nil {
+		t.Fatal(err)
+	}
+	if got := identity(tenant); len(got) != 0 {
+		t.Fatalf("permissions of a project in maintenance = %v", got)
+	}
+	if _, err := pool.Exec(ctx, `update account.project set status = 1 where id = $1`, tools); err != nil {
+		t.Fatal(err)
+	}
+
+	projects, err := srv.ListProjects(ctx, &auth.UserRequest{UserId: admin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range projects.GetProjects() {
+		var slugs []string
+		for _, pm := range p.GetPermissions() {
+			slugs = append(slugs, pm.GetSlug())
+		}
+		want := []string(nil)
+		if p.GetSlug() == "tools" {
+			want = []string{"folio", "stencil"}
+		}
+		if !slices.Equal(slugs, want) {
+			t.Fatalf("project %s permissions = %v, want %v", p.GetSlug(), slugs, want)
+		}
+	}
+
+	mine, err := srv.ListMyProjects(ctx, &auth.UserRequest{UserId: tenant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, p := range mine.GetProjects() {
+		if p.GetSlug() == "tools" {
+			found = len(p.GetPermissions()) == 2
+		}
+	}
+	if !found {
+		t.Fatal("ListMyProjects did not include the tools permissions")
+	}
+
+	users, err := srv.ListUsers(ctx, &auth.UserRequest{UserId: admin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range users.GetUsers() {
+		if u.GetId() == tenant && !slices.Equal(u.GetPermissionIds(), []int32{folio}) {
+			t.Fatalf("tenant permission_ids = %v", u.GetPermissionIds())
+		}
+	}
+
+	_, err = srv.SetUserProjects(ctx, &auth.SetUserProjectsRequest{
+		UserId: admin, TargetUserId: tenant, ProjectIds: []int32{manager}, PermissionIds: []int32{folio},
+	})
+	if !errors.Is(err, controller.ErrInvalidPermission) {
+		t.Fatalf("SetUserProjects error = %v, want ErrInvalidPermission", err)
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }

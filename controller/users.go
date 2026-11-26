@@ -18,6 +18,7 @@ const temporaryPasswordTTL = 7 * 24 * time.Hour
 const userQuery = `
 	select c.id, c.email, c.role, c.status, c.must_change_password,
 		array(select a.projectId from account.project_access a where a.userId = c.id order by a.projectId),
+		array(select u.permissionId from account.user_permission u where u.userId = c.id order by u.permissionId),
 		c.createdAt, c.last_login_at
 	from account.creds c`
 
@@ -28,7 +29,7 @@ func scanUser(row pgx.Row) (*auth.User, error) {
 		createdAt    time.Time
 		lastLogin    *time.Time
 	)
-	if err := row.Scan(&u.Id, &u.Email, &role, &status, &u.MustChangePassword, &u.ProjectIds, &createdAt, &lastLogin); err != nil {
+	if err := row.Scan(&u.Id, &u.Email, &role, &status, &u.MustChangePassword, &u.ProjectIds, &u.PermissionIds, &createdAt, &lastLogin); err != nil {
 		return nil, err
 	}
 	u.Role = auth.Role(role)
@@ -84,9 +85,9 @@ func (s *Server) CreateUser(ctx context.Context, req *auth.CreateUserRequest) (*
 		outcode int16
 	)
 	err = s.pool.QueryRow(ctx,
-		`select id, outcode from account.create_user($1, $2, $3, true, $4, $5)`,
+		`select id, outcode from account.create_user($1, $2, $3, true, $4, $5, $6)`,
 		normalizeEmail(req.GetEmail()), hashed, int16(auth.Role_ROLE_TENANT),
-		time.Now().Add(temporaryPasswordTTL), req.GetProjectIds(),
+		time.Now().Add(temporaryPasswordTTL), req.GetProjectIds(), req.GetPermissionIds(),
 	).Scan(&id, &outcode)
 	if err != nil {
 		return nil, internal(ctx, "creating user", err)
@@ -98,6 +99,8 @@ func (s *Server) CreateUser(ctx context.Context, req *auth.CreateUserRequest) (*
 		return nil, ErrEmailTaken
 	case outNotFound:
 		return nil, ErrUnknownProject
+	case outInvalidPerm:
+		return nil, ErrInvalidPermission
 	default:
 		return nil, ErrInternal
 	}
@@ -166,7 +169,8 @@ func (s *Server) SetUserProjects(ctx context.Context, req *auth.SetUserProjectsR
 	}
 
 	outcode, err := s.callOutcode(ctx, "setting user projects",
-		`select outcode from account.set_user_projects($1, $2)`, req.GetTargetUserId(), req.GetProjectIds())
+		`select outcode from account.set_user_projects($1, $2, $3)`,
+		req.GetTargetUserId(), req.GetProjectIds(), req.GetPermissionIds())
 	if err != nil {
 		return nil, err
 	}
@@ -177,6 +181,8 @@ func (s *Server) SetUserProjects(ctx context.Context, req *auth.SetUserProjectsR
 		return nil, s.targetError(ctx, req.GetTargetUserId())
 	case outNotAllowed:
 		return nil, ErrAdminTarget
+	case outInvalidPerm:
+		return nil, ErrInvalidPermission
 	default:
 		return nil, ErrInternal
 	}

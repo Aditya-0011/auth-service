@@ -20,6 +20,16 @@ const identityQuery = `
 			   or (p.status = 1 and exists (
 					select 1 from account.project_access a where a.userId = c.id and a.projectId = p.id))
 			order by p.slug
+		),
+		array(
+			select p.slug || '.' || pm.slug
+			from account.permission pm
+			join account.project p on p.id = pm.projectId
+			where p.status = 1
+			  and (c.role = 1 or (
+					exists (select 1 from account.project_access a where a.userId = c.id and a.projectId = p.id)
+					and exists (select 1 from account.user_permission u where u.userId = c.id and u.permissionId = pm.id)))
+			order by 1
 		)
 	from account.creds c`
 
@@ -29,9 +39,10 @@ func (s *Server) loadIdentity(ctx context.Context, userID int32) (*auth.Identity
 		role     int16
 		status   int16
 		projects []string
+		perms    []string
 	)
 	err := s.pool.QueryRow(ctx, identityQuery+" where c.id = $1", userID).
-		Scan(&id.UserId, &id.Email, &role, &status, &id.MustChangePassword, &projects)
+		Scan(&id.UserId, &id.Email, &role, &status, &id.MustChangePassword, &projects, &perms)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrUserNotFound
 	}
@@ -43,6 +54,7 @@ func (s *Server) loadIdentity(ctx context.Context, userID int32) (*auth.Identity
 	}
 	id.Role = auth.Role(role)
 	id.Projects = projects
+	id.Permissions = perms
 	return &id, nil
 }
 
@@ -122,7 +134,7 @@ func (s *Server) bootstrap(ctx context.Context, email, pass string) (*auth.Ident
 		id      int32
 		outcode int16
 	)
-	err = s.pool.QueryRow(ctx, `select id, outcode from account.create_user($1, $2, $3, false, null, '{}')`,
+	err = s.pool.QueryRow(ctx, `select id, outcode from account.create_user($1, $2, $3, false, null, '{}', '{}')`,
 		email, hashed, int16(auth.Role_ROLE_ADMIN)).Scan(&id, &outcode)
 	if err != nil {
 		return nil, internal(ctx, "creating admin", err)
