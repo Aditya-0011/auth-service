@@ -92,6 +92,7 @@ select p.id, v.slug, v.name, v.description
 from account.project p
 cross join (values
     ('folio', 'Folio', 'Markdown notes with folders'),
+    ('folio-publish', 'Folio publishing', 'Publish notes as public links'),
     ('stencil', 'Stencil', 'Text generator with saved patterns')
 ) as v(slug, name, description)
 where p.slug = 'tools'

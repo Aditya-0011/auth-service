@@ -341,11 +341,11 @@ func TestToolsProjectIsSeededAndProtected(t *testing.T) {
 	var count int
 	if err := pool.QueryRow(context.Background(), `
 		select count(*) from account.permission pm join account.project p on p.id = pm.projectId
-		where p.slug = 'tools' and pm.slug in ('folio', 'stencil')`).Scan(&count); err != nil {
+		where p.slug = 'tools' and pm.slug in ('folio', 'folio-publish', 'stencil')`).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if count != 2 {
-		t.Fatalf("tools permissions: got %d, want 2", count)
+	if count != 3 {
+		t.Fatalf("tools permissions: got %d, want 3", count)
 	}
 
 	tools := projectID(t, pool, "tools")
@@ -483,7 +483,7 @@ func TestIdentityAndListsCarryPermissions(t *testing.T) {
 		}
 		return res.GetPermissions()
 	}
-	if got := identity(admin); !slices.Equal(got, []string{"tools.folio", "tools.stencil"}) {
+	if got := identity(admin); !slices.Equal(got, []string{"tools.folio", "tools.folio-publish", "tools.stencil"}) {
 		t.Fatalf("admin permissions = %v", got)
 	}
 	if got := identity(tenant); !slices.Equal(got, []string{"tools.folio"}) {
@@ -514,7 +514,7 @@ func TestIdentityAndListsCarryPermissions(t *testing.T) {
 		}
 		want := []string(nil)
 		if p.GetSlug() == "tools" {
-			want = []string{"folio", "stencil"}
+			want = []string{"folio", "folio-publish", "stencil"}
 		}
 		if !slices.Equal(slugs, want) {
 			t.Fatalf("project %s permissions = %v, want %v", p.GetSlug(), slugs, want)
@@ -528,7 +528,7 @@ func TestIdentityAndListsCarryPermissions(t *testing.T) {
 	found := false
 	for _, p := range mine.GetProjects() {
 		if p.GetSlug() == "tools" {
-			found = len(p.GetPermissions()) == 2
+			found = len(p.GetPermissions()) == 3
 		}
 	}
 	if !found {

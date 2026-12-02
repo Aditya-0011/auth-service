@@ -61,7 +61,7 @@ This section explains how to run the auth service locally.
 
 ### Configuration
 
-Export these variables directly in your shell environment:
+Export these variables directly in your shell environment (see `.env.sample`; production passes the same keys with `--env-file`):
 
 | Variable | Description | Required |
 | :--- | :--- | :---: |
@@ -93,9 +93,9 @@ air
 
 - **Roles.** One administrator (role 1) and any number of tenants (role 2). The administrator can open every project and manage users and projects from the Console. Tenants can open only the projects granted to them that are active.
 - **Projects.** `account.project` holds every app shown in the Console (slug, name, URL, icon, status). Status is active, maintenance (visible, but only the administrator can use it) or hidden. The gateway guards the `manager`, `wallet` and `tools` APIs by project slug, so these three built-in projects cannot be deleted and their slug cannot be changed (name, URL, icon and status can).
-- **Permissions.** A project can define permissions (`account.permission`), granted per user (`account.user_permission`). The built-in `tools` project has `folio` and `stencil`. The identity lists them as `<project>.<permission>` (for example `tools.folio`) for active projects the user can open; the administrator has every permission of every active project. Grants must belong to one of the user's granted projects, so revoking a project drops its grants, and deleting a project or user deletes the grants too.
+- **Permissions.** A project can define permissions (`account.permission`), granted per user (`account.user_permission`). The built-in `tools` project has `folio`, `folio-publish` and `stencil`. The identity lists them as `<project>.<permission>` (for example `tools.folio`) for active projects the user can open; the administrator has every permission of every active project. Grants must belong to one of the user's granted projects, so revoking a project drops its grants, and deleting a project or user deletes the grants too.
 - **Creating users.** The administrator adds a user by email and picks their projects and permissions. Emails are stored in lower case and are unique regardless of case. The service returns a temporary password, shown once and valid for 7 days. At first login the user must choose a new password that differs from the temporary one, and receives 10 backup codes. Once the temporary password has expired, first login cannot be completed; the administrator issues a new one.
-- **Administrator actions.** Reset a user's password (issues a new temporary password and signs them out everywhere), disable or enable them, change their projects and permissions, or delete them. Data the user created in other services is not deleted. The administrator account itself cannot be disabled, deleted or re-scoped.
+- **Administrator actions.** Reset a user's password (issues a new temporary password and signs them out everywhere), disable or enable them, change their projects and permissions, or delete them. Deleting goes through the gateway (`POST /admin/users/delete`): it disables the account, purges the user's data in Manager, Wallet and Tools, and deletes the Auth account only after all three succeed, so a failed delete leaves the user disabled and can be retried. The administrator account itself cannot be disabled, deleted or re-scoped.
 - **API key.** One per user, available to the administrator and to users with active Manager access (Console > API Key). A portfolio uses it to read that user's Manager content and post contact messages. Stored as a SHA-256 hash and shown once when created or rotated; it can be revoked. Its "updated at" time (`key_updated_at`) changes only when the key is rotated. `key_origins` lists up to 10 portfolio origins allowed to use the key from a browser. Losing Manager access (revoked, disabled, or Manager in maintenance) disables the key at once.
 
 ## Account recovery
@@ -108,7 +108,7 @@ There is no email or SMS reset:
 
 ## Database schema
 
-`sql/script.sql` is the idempotent schema, with tables, functions and role grants. Existing databases are upgraded to per-tool permissions with `prod-oneoff-tools.sql` at the workspace root, which drops the old `create_user` and `set_user_projects` signatures before loading this script.
+`sql/script.sql` is the idempotent schema, with tables, functions and role grants. Existing databases are upgraded with one-off scripts at the workspace root (see `DEPLOYMENT.md`). The current one, `prod-oneoff-folio.sql`, reloads this script, which adds the `folio-publish` permission, before upgrading the Tools schema.
 
 ## Testing
 
@@ -120,4 +120,4 @@ AUTH_TEST_POSTGRES_URL="postgres://postgres:<password>@127.0.0.1:5432/infra?sslm
 
 ## Deployment
 
-The service is containerized and leverages a manually triggered GitHub Actions workflow (`.github/workflows/main.yml`, `workflow_dispatch`) for builds and deployment to a remote VM using Podman. The SSH deploy step verifies the VM host key against the `VM_SSH_FINGERPRINT` secret (the SHA256 fingerprint of the VM host key the deploy action receives; see `DEPLOYMENT.md` step 0), together with `VM_IP`, `VM_USER`, `VM_KEY` and `PAT_TOKEN`.
+The service is containerized and leverages a manually triggered GitHub Actions workflow (`.github/workflows/main.yml`, `workflow_dispatch`) for builds and deployment to a remote VM using Podman. The SSH deploy step verifies the VM host key against the `VM_SSH_FINGERPRINT` secret (the SHA256 fingerprint of the VM host key the deploy action receives; see `DEPLOYMENT.md` step 0), together with `VM_IP`, `VM_USER`, `VM_KEY` and `PAT_TOKEN`. The container runs with `--restart always`, so the rootless `podman-restart` user service (with linger enabled, see `DEPLOYMENT.md`) brings it back after a reboot.
