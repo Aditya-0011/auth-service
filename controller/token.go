@@ -15,9 +15,10 @@ import (
 
 func (s *Server) ListAccessTokens(ctx context.Context, req *auth.UserRequest) (*auth.AccessTokensResponse, error) {
 	rows, err := s.pool.Query(ctx, `
-		select id, name, token_hint, scopes, folders, createdAt, expiresAt, lastUsedAt
-		from account.access_token
+		select id, name, token_hint, scopes, folders, createdAt, expiresAt, lastUsedAt, coalesce(client_id, '')
+		from account.access_token t
 		where userId = $1
+		  and (client_id is null or exists (select 1 from account.oauth_token o where o.tokenId = t.id))
 		order by createdAt desc, id desc`, req.GetUserId())
 	if err != nil {
 		return nil, internal(ctx, "listing access tokens", err)
@@ -29,7 +30,7 @@ func (s *Server) ListAccessTokens(ctx context.Context, req *auth.UserRequest) (*
 			expiresAt time.Time
 			lastUsed  *time.Time
 		)
-		if err := row.Scan(&token.Id, &token.Name, &token.Hint, &token.Scopes, &token.Folders, &createdAt, &expiresAt, &lastUsed); err != nil {
+		if err := row.Scan(&token.Id, &token.Name, &token.Hint, &token.Scopes, &token.Folders, &createdAt, &expiresAt, &lastUsed, &token.ClientId); err != nil {
 			return nil, err
 		}
 		token.CreatedAt = timestamppb.New(createdAt)
@@ -124,7 +125,11 @@ func (s *Server) ValidateAccessToken(ctx context.Context, req *auth.ValidateAcce
 		userID int32
 	)
 	err := s.pool.QueryRow(ctx,
-		`select id, userId, name, scopes, folders from account.access_token where token_hash = $1 and expiresAt > now()`,
+		`select id, userId, name, scopes, folders
+		 from account.access_token
+		 where expiresAt > now()
+		   and (token_hash = $1
+		        or id = (select o.tokenId from account.oauth_token o where o.token_hash = $1 and o.kind = 1 and o.expiresAt > now()))`,
 		secret.Hash(req.GetToken()),
 	).Scan(&res.TokenId, &userID, &res.Name, &res.Scopes, &res.Folders)
 	if errors.Is(err, pgx.ErrNoRows) {

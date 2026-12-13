@@ -86,15 +86,47 @@ create table if not exists account.access_token (
     id int generated always as identity primary key,
     userId int not null,
     name varchar(60) not null,
-    token_hash text not null unique,
+    token_hash text unique,
     token_hint text not null,
     scopes text[] not null,
     folders text[] not null default '{}',
     expiresAt timestamptz not null,
     lastUsedAt timestamptz,
-    createdAt timestamptz not null default now()
+    createdAt timestamptz not null default now(),
+    client_id text,
+    constraint access_token_source_check check ((client_id is null) = (token_hash is not null))
 );
 create index if not exists idx_access_token_userId on account.access_token(userId);
+create index if not exists idx_access_token_client_id on account.access_token(client_id) where client_id is not null;
+
+create table if not exists account.oauth_client (
+    client_id text primary key,
+    name varchar(60) not null,
+    redirect_uris text[] not null,
+    secret_hash text,
+    lastUsedAt timestamptz not null default now(),
+    createdAt timestamptz not null default now()
+);
+
+create table if not exists account.oauth_code (
+    code_hash text primary key,
+    tokenId int not null,
+    redirect_uri text not null,
+    challenge text not null,
+    expiresAt timestamptz not null,
+    usedAt timestamptz
+);
+create index if not exists idx_oauth_code_tokenId on account.oauth_code(tokenId);
+
+create table if not exists account.oauth_token (
+    token_hash text primary key,
+    tokenId int not null,
+    kind smallint not null,
+    expiresAt timestamptz not null,
+    usedAt timestamptz,
+    constraint oauth_token_kind_check check (kind in (1, 2))
+);
+create index if not exists idx_oauth_token_tokenId on account.oauth_token(tokenId);
 
 insert into account.project (slug, name, description, url, icon)
 values
@@ -388,6 +420,29 @@ exception
 end;
 $$ language plpgsql security definer set search_path = '';
 
+create or replace function account.delete_access_tokens(in p_ids int[]) returns void
+as $$
+begin
+    perform 1 from account.access_token t where t.id = any(p_ids) order by t.id for update;
+    delete from account.oauth_code c where c.tokenId = any(p_ids);
+    delete from account.oauth_token o where o.tokenId = any(p_ids);
+    delete from account.access_token t where t.id = any(p_ids);
+end;
+$$ language plpgsql security definer set search_path = '';
+
+create or replace function account.prune_oauth_access(in p_userId int) returns void
+as $$
+begin
+    perform account.delete_access_tokens(array(
+        select t.id
+        from account.access_token t
+        where t.userId = p_userId and t.client_id is not null
+          and (t.expiresAt <= now()
+               or (t.createdAt < now() - interval '10 minutes'
+                   and not exists (select 1 from account.oauth_token o where o.tokenId = t.id)))));
+end;
+$$ language plpgsql security definer set search_path = '';
+
 create or replace function account.create_access_token(
     in p_userId int,
     in p_name varchar,
@@ -408,6 +463,7 @@ begin
         return;
     end if;
 
+    perform account.prune_oauth_access(p_userId);
     if (select count(*) from account.access_token t where t.userId = p_userId) >= 20 then
         outcode := 5;
         return;
@@ -448,8 +504,13 @@ $$ language plpgsql security definer set search_path = '';
 create or replace function account.revoke_access_token(in p_id int, in p_userId int, out outcode smallint)
 as $$
 begin
-    delete from account.access_token where id = p_id and userId = p_userId;
-    outcode := case when found then -1 else 1 end;
+    perform 1 from account.access_token where id = p_id and userId = p_userId;
+    if not found then
+        outcode := 1;
+        return;
+    end if;
+    perform account.delete_access_tokens(array[p_id]);
+    outcode := -1;
 exception
     when others then
         raise warning 'DB Error: %', sqlerrm;
@@ -463,6 +524,217 @@ begin
     update account.access_token
         set lastUsedAt = now()
         where id = p_id and (lastUsedAt is null or lastUsedAt < now() - interval '1 minute');
+    outcode := -1;
+exception
+    when others then
+        raise warning 'DB Error: %', sqlerrm;
+        outcode := 2;
+end;
+$$ language plpgsql security definer set search_path = '';
+
+create or replace function account.register_oauth_client(
+    in p_client_id text,
+    in p_name varchar,
+    in p_redirect_uris text[],
+    in p_secret_hash text,
+    out clientCreatedAt timestamptz,
+    out outcode smallint)
+as $$
+begin
+    delete from account.oauth_client c
+    where c.client_id in (
+        select x.client_id
+        from account.oauth_client x
+        where not exists (select 1 from account.access_token t where t.client_id = x.client_id)
+        order by x.lastUsedAt desc, x.client_id
+        offset 999);
+    delete from account.oauth_client c
+    where c.lastUsedAt < now() - interval '90 days'
+      and not exists (select 1 from account.access_token t where t.client_id = c.client_id);
+
+    insert into account.oauth_client(client_id, name, redirect_uris, secret_hash)
+    values (p_client_id, p_name, p_redirect_uris, p_secret_hash)
+    returning createdAt into clientCreatedAt;
+    outcode := -1;
+exception
+    when others then
+        raise warning 'DB Error: %', sqlerrm;
+        outcode := 2;
+end;
+$$ language plpgsql security definer set search_path = '';
+
+create or replace function account.authorize_oauth_client(
+    in p_userId int,
+    in p_client_id text,
+    in p_name varchar,
+    in p_scopes text[],
+    in p_folders text[],
+    in p_days int,
+    in p_code_hash text,
+    in p_redirect_uri text,
+    in p_challenge text,
+    out outcode smallint)
+as $$
+declare
+    v_id int;
+begin
+    perform 1 from account.creds c where c.id = p_userId and c.status = 1 for update;
+    if not found then
+        outcode := 1;
+        return;
+    end if;
+
+    perform account.prune_oauth_access(p_userId);
+    if (select count(*) from account.access_token t where t.userId = p_userId) >= 20 then
+        outcode := 5;
+        return;
+    end if;
+
+    insert into account.access_token(userId, name, token_hint, scopes, folders, expiresAt, client_id)
+    values (p_userId, p_name, '', p_scopes, coalesce(p_folders, '{}'), now() + make_interval(days => p_days), p_client_id)
+    returning id into v_id;
+    insert into account.oauth_code(code_hash, tokenId, redirect_uri, challenge, expiresAt)
+    values (p_code_hash, v_id, p_redirect_uri, p_challenge, now() + interval '1 minute');
+    update account.oauth_client set lastUsedAt = now() where client_id = p_client_id;
+    outcode := -1;
+exception
+    when others then
+        raise warning 'DB Error: %', sqlerrm;
+        outcode := 2;
+end;
+$$ language plpgsql security definer set search_path = '';
+
+create or replace function account.issue_oauth_tokens(
+    in p_id int,
+    in p_access_hash text,
+    in p_refresh_hash text,
+    out grantedScopes text[],
+    out expiresIn int,
+    out outcode smallint)
+as $$
+declare
+    v_expiresAt timestamptz;
+    v_access timestamptz;
+begin
+    select t.scopes, t.expiresAt into grantedScopes, v_expiresAt
+    from account.access_token t
+    join account.creds c on c.id = t.userId
+    where t.id = p_id and t.expiresAt > now() and c.status = 1 and not c.must_change_password;
+    if not found then
+        outcode := 1;
+        return;
+    end if;
+
+    v_access := least(now() + interval '1 hour', v_expiresAt);
+    insert into account.oauth_token(token_hash, tokenId, kind, expiresAt)
+    values (p_access_hash, p_id, 1, v_access), (p_refresh_hash, p_id, 2, v_expiresAt);
+    expiresIn := greatest(1, floor(extract(epoch from v_access - now())))::int;
+    outcode := -1;
+end;
+$$ language plpgsql security definer set search_path = '';
+
+create or replace function account.exchange_oauth_code(
+    in p_code_hash text,
+    in p_client_id text,
+    in p_redirect_uri text,
+    in p_challenge text,
+    in p_access_hash text,
+    in p_refresh_hash text,
+    out grantedScopes text[],
+    out expiresIn int,
+    out outcode smallint)
+as $$
+declare
+    v_id int;
+    v_code record;
+begin
+    select c.tokenId into v_id from account.oauth_code c where c.code_hash = p_code_hash;
+    perform 1 from account.access_token t where t.id = v_id and t.client_id = p_client_id for update;
+    if not found then
+        outcode := 1;
+        return;
+    end if;
+    select c.redirect_uri, c.challenge, c.expiresAt, c.usedAt into v_code
+    from account.oauth_code c where c.code_hash = p_code_hash;
+
+    if not found
+       or v_code.challenge <> p_challenge
+       or (p_redirect_uri <> '' and v_code.redirect_uri <> p_redirect_uri) then
+        outcode := 1;
+        return;
+    end if;
+    if v_code.usedAt is not null then
+        perform account.delete_access_tokens(array[v_id]);
+        outcode := 1;
+        return;
+    end if;
+    if v_code.expiresAt <= now() then
+        outcode := 1;
+        return;
+    end if;
+
+    update account.oauth_code set usedAt = now() where code_hash = p_code_hash;
+    select i.grantedScopes, i.expiresIn, i.outcode into grantedScopes, expiresIn, outcode
+    from account.issue_oauth_tokens(v_id, p_access_hash, p_refresh_hash) i;
+exception
+    when others then
+        raise warning 'DB Error: %', sqlerrm;
+        outcode := 2;
+end;
+$$ language plpgsql security definer set search_path = '';
+
+create or replace function account.refresh_oauth_token(
+    in p_refresh_hash text,
+    in p_client_id text,
+    in p_access_hash text,
+    in p_new_refresh_hash text,
+    out grantedScopes text[],
+    out expiresIn int,
+    out outcode smallint)
+as $$
+declare
+    v_id int;
+    v_usedAt timestamptz;
+begin
+    select o.tokenId into v_id from account.oauth_token o where o.token_hash = p_refresh_hash and o.kind = 2;
+    perform 1 from account.access_token t where t.id = v_id and t.client_id = p_client_id for update;
+    if not found then
+        outcode := 1;
+        return;
+    end if;
+    select o.usedAt into v_usedAt from account.oauth_token o where o.token_hash = p_refresh_hash;
+    if not found then
+        outcode := 1;
+        return;
+    end if;
+    if v_usedAt < clock_timestamp() - interval '1 minute' then
+        perform account.delete_access_tokens(array[v_id]);
+        outcode := 1;
+        return;
+    end if;
+
+    update account.oauth_token set usedAt = coalesce(usedAt, clock_timestamp()) where token_hash = p_refresh_hash;
+    delete from account.oauth_token o
+    where o.tokenId = v_id and (o.expiresAt <= now() or o.usedAt < now() - interval '7 days');
+    delete from account.oauth_code c where c.tokenId = v_id and c.expiresAt < now() - interval '1 day';
+
+    select i.grantedScopes, i.expiresIn, i.outcode into grantedScopes, expiresIn, outcode
+    from account.issue_oauth_tokens(v_id, p_access_hash, p_new_refresh_hash) i;
+exception
+    when others then
+        raise warning 'DB Error: %', sqlerrm;
+        outcode := 2;
+end;
+$$ language plpgsql security definer set search_path = '';
+
+create or replace function account.revoke_oauth_token(in p_hash text, in p_client_id text, out outcode smallint)
+as $$
+begin
+    perform account.delete_access_tokens(array(
+        select t.id
+        from account.oauth_token o
+        join account.access_token t on t.id = o.tokenId
+        where o.token_hash = p_hash and t.client_id = p_client_id));
     outcode := -1;
 exception
     when others then
@@ -644,7 +916,7 @@ begin
     delete from account.user_permission where userId = p_id;
     delete from account.project_access where userId = p_id;
     delete from account.recovery_code where userId = p_id;
-    delete from account.access_token where userId = p_id;
+    perform account.delete_access_tokens(array(select t.id from account.access_token t where t.userId = p_id));
     delete from account.creds where id = p_id;
     outcode := -1;
 exception
@@ -751,6 +1023,14 @@ revoke execute on function
     account.update_access_token(int, int, varchar, text[], text[]),
     account.revoke_access_token(int, int),
     account.touch_access_token(int),
+    account.delete_access_tokens(int[]),
+    account.prune_oauth_access(int),
+    account.issue_oauth_tokens(int, text, text),
+    account.register_oauth_client(text, varchar, text[], text),
+    account.authorize_oauth_client(int, text, varchar, text[], text[], int, text, text, text),
+    account.exchange_oauth_code(text, text, text, text, text, text),
+    account.refresh_oauth_token(text, text, text, text),
+    account.revoke_oauth_token(text, text),
     account.replace_recovery_codes(int, text[]),
     account.delete_recovery_codes(int),
     account.reset_password(varchar, text, bytea),
@@ -773,9 +1053,11 @@ revoke all on database infra from auth_service;
 grant connect on database infra to auth_service;
 grant usage on schema account to auth_service;
 revoke all on account.creds, account.recovery_code, account.project, account.project_access,
-    account.permission, account.user_permission, account.access_token from auth_service;
+    account.permission, account.user_permission, account.access_token,
+    account.oauth_client, account.oauth_code, account.oauth_token from auth_service;
 grant select on table account.creds, account.project, account.project_access,
-    account.permission, account.user_permission, account.access_token to auth_service;
+    account.permission, account.user_permission, account.access_token,
+    account.oauth_client, account.oauth_token to auth_service;
 grant select (userId, createdAt) on account.recovery_code to auth_service;
 grant execute on function
     account.create_user(varchar, bytea, smallint, boolean, timestamptz, int[], int[]),
@@ -792,6 +1074,11 @@ grant execute on function
     account.update_access_token(int, int, varchar, text[], text[]),
     account.revoke_access_token(int, int),
     account.touch_access_token(int),
+    account.register_oauth_client(text, varchar, text[], text),
+    account.authorize_oauth_client(int, text, varchar, text[], text[], int, text, text, text),
+    account.exchange_oauth_code(text, text, text, text, text, text),
+    account.refresh_oauth_token(text, text, text, text),
+    account.revoke_oauth_token(text, text),
     account.replace_recovery_codes(int, text[]),
     account.delete_recovery_codes(int),
     account.reset_password(varchar, text, bytea),

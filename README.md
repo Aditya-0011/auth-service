@@ -8,7 +8,7 @@ A secure, strictly-typed gRPC authentication service tailored for platform ident
 
 ## Overview
 
-The auth service acts as the identity provider for the platform. It provides the mechanism to securely log into the admin console and manages the lifecycle of long-lived API keys used by external applications and the personal access tokens used by MCP clients. Accounts are multi-user with role-based access: one administrator and any number of tenants.
+The auth service acts as the identity provider for the platform. It provides the mechanism to securely log into the admin console and manages the lifecycle of long-lived API keys used by external applications and the personal access tokens and OAuth connections used by MCP clients. Accounts are multi-user with role-based access: one administrator and any number of tenants.
 
 ## Architecture
 
@@ -24,7 +24,7 @@ This section explains the technologies and physical layout of the auth service.
 - `controller/`: gRPC server implementation and business logic
 - `db/`: PostgreSQL connection management and pool setup, plus the SQL integration tests
 - `internal/password/`: argon2id hashing (PHC format, upgrades legacy hashes on login)
-- `internal/secret/`: API key, access token and recovery code generation and hashing
+- `internal/secret/`: Generation and hashing of API keys, recovery codes, access tokens and OAuth secrets
 - `sql/`: Schema definitions, stored procedures, and role grants
 - `main.go`: Application entrypoint and dependency wiring
 - `go.mod`: Dependency management
@@ -36,6 +36,7 @@ This section outlines the capabilities of the auth service.
 - **Role-based identity**: One administrator and any number of tenants, each with per-project access.
 - **API key management**: Validate, securely rotate, and revoke prefixed API keys, and read back their hint and allowed origins.
 - **Access tokens**: Personal tokens for the gateway's MCP endpoint (`account.access_token`): up to 20 per user, each with its own permissions, optional folder limit and expiry of at most a year. Only the SHA-256 hash and a short hint are stored. `ValidateAccessToken` rejects expired tokens, disabled accounts and accounts with a pending password change, and deleting a user deletes their tokens.
+- **Connected apps**: OAuth grants for MCP clients. Each is an `account.access_token` row with a `client_id`, so it has the same permissions, folder limit, expiry and limit of 20 as a token. Authorization codes last one minute and work once, access tokens last an hour, and refresh tokens are replaced on every use. Using a code twice, or a replaced refresh token after a one-minute grace, ends the connection. Registered clients that nobody is connected to are removed after 90 days, or sooner above 1,000.
 - **Payload validation**: Rejects malformed requests before they hit the controller.
 - **Secure hash algorithms**: Uses `golang.org/x/crypto` for secure password hashing and comparison.
 
@@ -62,8 +63,8 @@ There is no email or SMS reset:
 - Connects using the `auth_service` database role, which does **not** have direct `INSERT`, `UPDATE`, or `DELETE` permissions on tables
 - All writes go through `security definer` database functions that return an `outcode`
 - No foreign keys; the functions check and clean up linked rows
-- Manages the `creds`, `recovery_code`, `project`, `project_access`, `permission`, `user_permission`, and `access_token` tables
-- Generates secure, prefixed API keys and access tokens in the service (`internal/secret`, using `crypto/rand`); the database stores only their SHA-256 hash and a short hint
+- Manages the `creds`, `recovery_code`, `project`, `project_access`, `permission`, `user_permission`, `access_token`, `oauth_client`, `oauth_code`, and `oauth_token` tables
+- Generates secure, prefixed API keys, access tokens and OAuth secrets (authorization codes, refresh tokens, client secrets) in the service (`internal/secret`, using `crypto/rand`); the database stores only their SHA-256 hash, plus a short hint for API keys and personal tokens
 
 ## Getting started
 

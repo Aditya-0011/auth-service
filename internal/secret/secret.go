@@ -3,7 +3,9 @@ package secret
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base32"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"strings"
@@ -12,6 +14,10 @@ import (
 const (
 	keyPrefix         = "pk_"
 	tokenPrefix       = "mcp_"
+	refreshPrefix     = "mcpr_"
+	codePrefix        = "mcpc_"
+	clientPrefix      = "client_"
+	clientKeyPrefix   = "mcps_"
 	keyBytes          = 24
 	keyHintLen        = 7
 	tokenHintLen      = 8
@@ -36,6 +42,26 @@ type APIKey struct {
 func NewAPIKey() (APIKey, error) { return newKey(keyPrefix, keyHintLen) }
 
 func NewAccessToken() (APIKey, error) { return newKey(tokenPrefix, tokenHintLen) }
+
+func NewRefreshToken() (APIKey, error) { return newKey(refreshPrefix, tokenHintLen) }
+
+func NewAuthorizationCode() (APIKey, error) { return newKey(codePrefix, tokenHintLen) }
+
+func NewClientSecret() (APIKey, error) { return newKey(clientKeyPrefix, tokenHintLen) }
+
+func NewClientID() (string, error) {
+	id, err := newKey(clientPrefix, tokenHintLen)
+	return id.Plaintext, err
+}
+
+func CodeChallenge(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func Matches(value, hash string) bool {
+	return subtle.ConstantTimeCompare([]byte(Hash(value)), []byte(hash)) == 1
+}
 
 func newKey(prefix string, hintLen int) (APIKey, error) {
 	b := make([]byte, keyBytes)
