@@ -11,6 +11,8 @@
         3: Not allowed
 
         4: Invalid permission
+
+        5: Access token limit reached
 */
 
 create schema if not exists account;
@@ -79,6 +81,20 @@ create table if not exists account.user_permission (
     primary key (userId, permissionId)
 );
 create index if not exists idx_user_permission_permissionId on account.user_permission(permissionId);
+
+create table if not exists account.access_token (
+    id int generated always as identity primary key,
+    userId int not null,
+    name varchar(60) not null,
+    token_hash text not null unique,
+    token_hint text not null,
+    scopes text[] not null,
+    folders text[] not null default '{}',
+    expiresAt timestamptz not null,
+    lastUsedAt timestamptz,
+    createdAt timestamptz not null default now()
+);
+create index if not exists idx_access_token_userId on account.access_token(userId);
 
 insert into account.project (slug, name, description, url, icon)
 values
@@ -372,6 +388,89 @@ exception
 end;
 $$ language plpgsql security definer set search_path = '';
 
+create or replace function account.create_access_token(
+    in p_userId int,
+    in p_name varchar,
+    in p_hash text,
+    in p_hint text,
+    in p_scopes text[],
+    in p_folders text[],
+    in p_days int,
+    out tokenId int,
+    out tokenCreatedAt timestamptz,
+    out tokenExpiresAt timestamptz,
+    out outcode smallint)
+as $$
+begin
+    perform 1 from account.creds c where c.id = p_userId and c.status = 1 for update;
+    if not found then
+        outcode := 1;
+        return;
+    end if;
+
+    if (select count(*) from account.access_token t where t.userId = p_userId) >= 20 then
+        outcode := 5;
+        return;
+    end if;
+
+    insert into account.access_token(userId, name, token_hash, token_hint, scopes, folders, expiresAt)
+    values (p_userId, p_name, p_hash, p_hint, p_scopes, coalesce(p_folders, '{}'), now() + make_interval(days => p_days))
+    returning id, createdAt, expiresAt into tokenId, tokenCreatedAt, tokenExpiresAt;
+
+    outcode := -1;
+exception
+    when others then
+        raise warning 'DB Error: %', sqlerrm;
+        outcode := 2;
+end;
+$$ language plpgsql security definer set search_path = '';
+
+create or replace function account.update_access_token(
+    in p_id int,
+    in p_userId int,
+    in p_name varchar,
+    in p_scopes text[],
+    in p_folders text[],
+    out outcode smallint)
+as $$
+begin
+    update account.access_token
+        set name = p_name, scopes = p_scopes, folders = coalesce(p_folders, '{}')
+        where id = p_id and userId = p_userId;
+    outcode := case when found then -1 else 1 end;
+exception
+    when others then
+        raise warning 'DB Error: %', sqlerrm;
+        outcode := 2;
+end;
+$$ language plpgsql security definer set search_path = '';
+
+create or replace function account.revoke_access_token(in p_id int, in p_userId int, out outcode smallint)
+as $$
+begin
+    delete from account.access_token where id = p_id and userId = p_userId;
+    outcode := case when found then -1 else 1 end;
+exception
+    when others then
+        raise warning 'DB Error: %', sqlerrm;
+        outcode := 2;
+end;
+$$ language plpgsql security definer set search_path = '';
+
+create or replace function account.touch_access_token(in p_id int, out outcode smallint)
+as $$
+begin
+    update account.access_token
+        set lastUsedAt = now()
+        where id = p_id and (lastUsedAt is null or lastUsedAt < now() - interval '1 minute');
+    outcode := -1;
+exception
+    when others then
+        raise warning 'DB Error: %', sqlerrm;
+        outcode := 2;
+end;
+$$ language plpgsql security definer set search_path = '';
+
 create or replace function account.replace_recovery_codes(
     in p_id int,
     in p_code_hashes text[],
@@ -545,6 +644,7 @@ begin
     delete from account.user_permission where userId = p_id;
     delete from account.project_access where userId = p_id;
     delete from account.recovery_code where userId = p_id;
+    delete from account.access_token where userId = p_id;
     delete from account.creds where id = p_id;
     outcode := -1;
 exception
@@ -647,6 +747,10 @@ revoke execute on function
     account.rotate_key(int, text, text),
     account.revoke_key(int),
     account.set_key_origins(int, text[]),
+    account.create_access_token(int, varchar, text, text, text[], text[], int),
+    account.update_access_token(int, int, varchar, text[], text[]),
+    account.revoke_access_token(int, int),
+    account.touch_access_token(int),
     account.replace_recovery_codes(int, text[]),
     account.delete_recovery_codes(int),
     account.reset_password(varchar, text, bytea),
@@ -669,9 +773,9 @@ revoke all on database infra from auth_service;
 grant connect on database infra to auth_service;
 grant usage on schema account to auth_service;
 revoke all on account.creds, account.recovery_code, account.project, account.project_access,
-    account.permission, account.user_permission from auth_service;
+    account.permission, account.user_permission, account.access_token from auth_service;
 grant select on table account.creds, account.project, account.project_access,
-    account.permission, account.user_permission to auth_service;
+    account.permission, account.user_permission, account.access_token to auth_service;
 grant select (userId, createdAt) on account.recovery_code to auth_service;
 grant execute on function
     account.create_user(varchar, bytea, smallint, boolean, timestamptz, int[], int[]),
@@ -684,6 +788,10 @@ grant execute on function
     account.rotate_key(int, text, text),
     account.revoke_key(int),
     account.set_key_origins(int, text[]),
+    account.create_access_token(int, varchar, text, text, text[], text[], int),
+    account.update_access_token(int, int, varchar, text[], text[]),
+    account.revoke_access_token(int, int),
+    account.touch_access_token(int),
     account.replace_recovery_codes(int, text[]),
     account.delete_recovery_codes(int),
     account.reset_password(varchar, text, bytea),

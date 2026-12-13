@@ -17,6 +17,7 @@ const (
 	outNotFound    = 1
 	outNotAllowed  = 3
 	outInvalidPerm = 4
+	outLimit       = 5
 )
 
 type Server struct {

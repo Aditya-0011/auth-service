@@ -11,8 +11,10 @@ import (
 
 const (
 	keyPrefix         = "pk_"
+	tokenPrefix       = "mcp_"
 	keyBytes          = 24
 	keyHintLen        = 7
+	tokenHintLen      = 8
 	codeBytes         = 10
 	codeGroupLen      = 4
 	RecoveryCodeCount = 10
@@ -31,13 +33,17 @@ type APIKey struct {
 	Hint      string
 }
 
-func NewAPIKey() (APIKey, error) {
+func NewAPIKey() (APIKey, error) { return newKey(keyPrefix, keyHintLen) }
+
+func NewAccessToken() (APIKey, error) { return newKey(tokenPrefix, tokenHintLen) }
+
+func newKey(prefix string, hintLen int) (APIKey, error) {
 	b := make([]byte, keyBytes)
 	if _, err := rand.Read(b); err != nil {
-		return APIKey{}, fmt.Errorf("generating api key: %w", err)
+		return APIKey{}, fmt.Errorf("generating %skey: %w", prefix, err)
 	}
-	key := keyPrefix + hex.EncodeToString(b)
-	return APIKey{Plaintext: key, Hash: Hash(key), Hint: key[:keyHintLen]}, nil
+	key := prefix + hex.EncodeToString(b)
+	return APIKey{Plaintext: key, Hash: Hash(key), Hint: key[:hintLen]}, nil
 }
 
 func NewRecoveryCodes() (codes, hashes []string, err error) {
