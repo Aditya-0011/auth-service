@@ -1,7 +1,6 @@
 name: Test Auth Service
 
 on:
-  push:
   workflow_call:
 
 permissions:
