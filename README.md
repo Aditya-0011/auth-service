@@ -55,7 +55,13 @@ There is no email or SMS reset:
 
 - **Backup codes.** Ten one-time codes are issued at first login and can be regenerated or destroyed from the Console's Security page (both need the current password). "Forgot password?" on the login page takes an email, one code and a new password. A reset signs the account out everywhere.
 - **Tenants without codes.** The administrator resets their password from Console > Users.
-- **Administrator without codes (last resort, needs server access).** As the schema owner, delete the administrator and its child rows in one transaction (`begin; delete from account.recovery_code where userId = <id>; delete from account.user_permission where userId = <id>; delete from account.project_access where userId = <id>; delete from account.creds where id = <id>; commit;`), set `AUTH_ALLOW_BOOTSTRAP=true`, restart, log in (this recreates the administrator with that email and password), then unset the variable and restart again. Tenants keep working meanwhile. Only an email with no account can claim the empty administrator role, and only while the variable is set.
+- **Administrator without codes (last resort, needs server access).** Back up the database first. Then:
+  1. As the schema owner, note the administrator's id (`select id from account.creds where role = 1;`) and delete the account and its child rows in one transaction: `begin; delete from account.recovery_code where userId = <id>; delete from account.user_permission where userId = <id>; delete from account.project_access where userId = <id>; delete from account.creds where id = <id>; commit;`
+  2. Set `AUTH_ALLOW_BOOTSTRAP=true` in the env file, recreate the container (a restart doesn't re-read the file) and log in. This recreates the administrator with that email and password.
+  3. Give the account its old id back before creating anything: `update account.creds set id = <id> where role = 1;`. The new login gets a new id, and the content in Manager, Wallet and Tools belongs to the old one, so without this it all looks empty.
+  4. Remove the variable, recreate the container, log out and in again, then create new backup codes and a new API key.
+
+  Tenants keep working meanwhile. Only an email with no account can claim the empty administrator role, and only while the variable is set.
 
 ## Database security
 
