@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	buf.build/go/protovalidate v1.4.1
-	github.com/Aditya-0011/common/contracts/go v0.0.0-20261228062411-ca2e4d5469a7
+	github.com/Aditya-0011/common/contracts/go v0.0.0-20261230071423-32e1d1904f94
 	github.com/jackc/pgx/v5 v5.14.1
 	golang.org/x/crypto v0.62.0
 	google.golang.org/grpc v1.86.0
