@@ -1,10 +1,10 @@
 module auth
 
-go 1.27.4
+go 1.27.5
 
 require (
 	buf.build/go/protovalidate v1.4.1
-	github.com/Aditya-0011/common/contracts/go v0.0.0-20261230071423-32e1d1904f94
+	github.com/Aditya-0011/infra-common v0.0.0-20270102052608-3e761b486285
 	github.com/jackc/pgx/v5 v5.14.1
 	golang.org/x/crypto v0.62.0
 	google.golang.org/grpc v1.86.0

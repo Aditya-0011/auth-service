@@ -13,8 +13,8 @@ import (
 	"auth/db"
 
 	"buf.build/go/protovalidate"
-	"github.com/Aditya-0011/common/contracts/go/auth"
-	"github.com/Aditya-0011/common/contracts/go/grpcx"
+	"github.com/Aditya-0011/infra-common/contracts/go/auth"
+	grpcx "github.com/Aditya-0011/infra-common/grpcx/go"
 )
 
 const (

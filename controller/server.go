@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/Aditya-0011/common/contracts/go/auth"
+	"github.com/Aditya-0011/infra-common/contracts/go/auth"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )

@@ -11,7 +11,7 @@ import (
 
 	"auth/controller"
 
-	"github.com/Aditya-0011/common/contracts/go/auth"
+	"github.com/Aditya-0011/infra-common/contracts/go/auth"
 )
 
 func TestAccessTokenLifecycle(t *testing.T) {
